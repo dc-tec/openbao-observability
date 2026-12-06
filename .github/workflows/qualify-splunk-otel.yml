@@ -1,0 +1,70 @@
+name: Splunk and OTel qualification
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      accept_splunk_10_4_6_terms:
+        description: I accept the Splunk General Terms for this disposable Splunk 10.4.6 test
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  collector:
+    name: Collector HEC response and dimension qualification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Test qualification assertions
+        run: go test -race ./hack/otelhec
+      - name: Qualify exact collector images with synthetic inputs and HEC responses
+        run: go run ./hack/otelhec
+      - name: Save qualification evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: otel-hec-qualification-${{ github.sha }}
+          path: tmp/otel-hec-qualification/
+          if-no-files-found: error
+          retention-days: 7
+
+  splunk-pair:
+    name: Splunk 10.4.6 / OTel 0.166 indexed data
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Require acceptance for this exact disposable test
+        env:
+          ACCEPTED: ${{ inputs.accept_splunk_10_4_6_terms }}
+        run: test "$ACCEPTED" = true
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Qualify exact pair on an isolated disposable network
+        run: go run ./hack/otelhec --splunk-10.4.6 --accept-splunk-10.4.6-terms
+      - name: Save qualification evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: splunk-pair-qualification-${{ github.sha }}
+          path: tmp/otel-hec-qualification/
+          if-no-files-found: error
+          retention-days: 7
