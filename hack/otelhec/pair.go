@@ -18,8 +18,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const splunkImage = "splunk/splunk:10.4@sha256:3d97c5bbe14248688d311dc2cef21a6a2bb859faf448421b0df2a0a214869982"
-const splunkPassword = "Synthetic-qualification-98-only"
+const (
+	splunkImage    = "splunk/splunk:10.4@sha256:3d97c5bbe14248688d311dc2cef21a6a2bb859faf448421b0df2a0a214869982"
+	splunkPassword = "Synthetic-qualification-98-only"
+)
 
 func (f *fixture) splunkPair(ctx context.Context, collector string) (evidence map[string]any, pairErr error) {
 	evidence = map[string]any{"splunk": splunkImage, "collector": collector, "outcome": "failed"}
@@ -52,10 +54,12 @@ func (f *fixture) splunkPair(ctx context.Context, collector string) (evidence ma
 	if err != nil {
 		return evidence, err
 	}
-	args := []string{"run", "--detach", "--platform=linux/amd64", "--name", name, "--hostname", "splunk", "--network", f.network, "--network-alias", "splunk", "--user", "0",
+	args := []string{
+		"run", "--detach", "--platform=linux/amd64", "--name", name, "--hostname", "splunk", "--network", f.network, "--network-alias", "splunk", "--user", "0",
 		"--entrypoint", "/bin/sh", "--env", "SPLUNK_START_ARGS=--accept-license",
 		"--env", "SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com",
-		"--env", "SPLUNK_PASSWORD=" + splunkPassword, "--env", "SPLUNK_HEC_TOKEN=" + fixtureToken}
+		"--env", "SPLUNK_PASSWORD=" + splunkPassword, "--env", "SPLUNK_HEC_TOKEN=" + fixtureToken,
+	}
 	for target, source := range map[string]string{
 		"/openbao/profile":      "generated/splunk/app/openbao_observability",
 		"/openbao/indexes.conf": "examples/splunk/local/indexes.conf",

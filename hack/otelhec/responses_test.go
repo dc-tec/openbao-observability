@@ -19,9 +19,15 @@ func logEvents(first, last int) []hecEvent {
 }
 
 func TestResponseSemanticsAndNegativeControls(t *testing.T) {
-	split := []responseAttempt{{Status: 413, Events: logEvents(0, 8)}, {Status: 413, Events: logEvents(0, 4)},
-		{Status: 200, Events: logEvents(0, 2)}, {Status: 200, Events: logEvents(2, 4)},
-		{Status: 413, Events: logEvents(4, 8)}, {Status: 200, Events: logEvents(4, 6)}, {Status: 200, Events: logEvents(6, 8)}}
+	split := []responseAttempt{
+		{Status: 413, Events: logEvents(0, 8)},
+		{Status: 413, Events: logEvents(0, 4)},
+		{Status: 200, Events: logEvents(0, 2)},
+		{Status: 200, Events: logEvents(2, 4)},
+		{Status: 413, Events: logEvents(4, 8)},
+		{Status: 200, Events: logEvents(4, 6)},
+		{Status: 200, Events: logEvents(6, 8)},
+	}
 	if err := validateResponses("split-413", split, "", ""); err != nil {
 		t.Fatal(err)
 	}
