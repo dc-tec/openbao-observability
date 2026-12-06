@@ -15,10 +15,10 @@ and Grafana. The stack is for local evaluation and contract validation.
 - Run commands from the repository root.
 - Generate the latest rule artifacts before you start the stack.
 - Reset the Compose volumes when you switch from an older single-node stack.
-- The PostgreSQL 18 image stores data under `/var/lib/postgresql/18/docker`.
-  The volume mounts at `/var/lib/postgresql`. An older PostgreSQL data volume
-  requires migration or a reset of disposable evaluation data. A reset deletes
-  all data in the Compose volumes.
+- The PostgreSQL 19 image stores data under `/var/lib/postgresql/19/docker`.
+  The volume mounts at `/var/lib/postgresql`. Changing the image does not migrate
+  an older database. Follow [the database upgrade procedure](#upgrade-an-existing-postgresql-database)
+  when you need to preserve data. A reset deletes all data in the Compose volumes.
 
 ## Start the stack
 
@@ -28,7 +28,9 @@ and Grafana. The stack is for local evaluation and contract validation.
    make generate
    ```
 
-2. Remove old local Compose volumes when you change the OpenBao topology.
+2. If the existing evaluation data is disposable, remove old Compose volumes
+   when you change the OpenBao topology. A PostgreSQL major upgrade requires
+   the database upgrade procedure below, without resetting the other volumes.
 
    ```shell
    make compose-reset
@@ -58,6 +60,56 @@ and Grafana. The stack is for local evaluation and contract validation.
    - `loki`
    - `alloy`
    - `grafana`
+
+## Upgrade an existing PostgreSQL database
+
+The default database image is now PostgreSQL 19. PostgreSQL 18 and 19 use
+separate version directories beneath the volume mount. Starting the newer image
+can initialize an empty database alongside the old directory; it does not
+transfer existing rows, roles, passwords, or grants.
+
+Use these steps when evaluation data must survive the major upgrade. Keep the
+current Compose project name, OpenBao Raft volumes, and static seal volume.
+Do not run `make compose-reset` or `docker compose down --volumes`.
+
+1. Before starting the updated profile, keep the old database image selected in
+   `examples/docker-compose/.env`, for example `POSTGRES_IMAGE=postgres:18-alpine`.
+   Check the running server version and record the actual database volume name.
+   An existing image override remains effective until you change it.
+2. Stop application writes and all OpenBao nodes to quiesce database leases.
+   Keep the old PostgreSQL server running while you create a consistent logical
+   backup. Use PostgreSQL 19 client tools to capture roles with
+   `pg_dumpall --globals-only` and the application database with
+   `pg_dump -Fc --create`. Preserve role passwords, ownership, grants, and any
+   required extension configuration. Store the dumps privately.
+3. Stop the old database and retain its volume unchanged. Initialize PostgreSQL
+   19 on a separate, empty volume with a distinct bootstrap administrator. Use a
+   Compose override that replaces only the `postgres` service's volume at
+   `/var/lib/postgresql`; keep other service volumes unchanged. Restore roles
+   with `psql -X -v ON_ERROR_STOP=1`, then restore the database with
+   `pg_restore --exit-on-error --create`. Verify the restored rows, role
+   passwords, ownership, and grants before resuming writes.
+4. Select `POSTGRES_IMAGE=postgres:19-alpine` and the new database volume for the
+   existing `postgres` service. Keep its hostname and database credentials
+   consistent with OpenBao's connection configuration. Restart the preserved
+   OpenBao cluster, reset the database connection with
+   `bao write -f database/reset/postgres`, and verify credential issuance,
+   database authentication, lease renewal, and revocation.
+5. Retain the old image, volume, and logical backups until validation finishes.
+   To roll back, stop clients and OpenBao, stop the target database, select the
+   original image and volume, and restart the original database and OpenBao.
+   Reset the database connection and repeat the credential checks. Writes and
+   lease changes made after cutover are absent from the old database; reconcile
+   them before resuming clients.
+
+The hosted qualification checks role and database dump/restore with synthetic
+rows and separate PostgreSQL 18 and 19 volumes. It also restarts the retained
+source and verifies its original credentials and data.
+It does not qualify application-specific extensions, arbitrary databases, or
+production recovery. Review the PostgreSQL 19
+[migration notes](https://www.postgresql.org/docs/19/release-19.html#RELEASE-19-MIGRATION)
+and [major upgrade procedure](https://www.postgresql.org/docs/19/upgrading.html)
+for the database you need to migrate.
 
 ## Start the audit archive profile
 
@@ -192,7 +244,7 @@ every 30 seconds. The exporter exposes the reference
    {
      "initialized": true,
      "sealed": false,
-     "version": "2.7.0"
+     "version": "2.7.3"
    }
    ```
 
