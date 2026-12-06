@@ -23,7 +23,7 @@ type CaptureOptions struct {
 }
 
 // DefaultPostgresImage matches the current Compose profile's PostgreSQL major.
-const DefaultPostgresImage = "postgres:18-alpine"
+const DefaultPostgresImage = "postgres:19-alpine"
 
 type captureRun struct {
 	options    CaptureOptions

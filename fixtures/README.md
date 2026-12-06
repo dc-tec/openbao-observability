@@ -29,10 +29,12 @@ fixture run. Version 2.7.0 also checks consistency headers on the read replica.
 Lifecycle captures live under `lifecycle/` and do not contribute to the normal
 workload metric matrix.
 
-The default PostgreSQL fixture image is `postgres:18-alpine`, matching the
-current Compose profile. Set `POSTGRES_IMAGE` to select a different fixture
-image. Fixture capture creates disposable containers; it does not migrate
-Compose volumes.
+The default PostgreSQL fixture image is `postgres:19-alpine`, matching the
+current Compose profile. The compatibility matrix above uses that default.
+Set `POSTGRES_IMAGE` to select a different fixture image. Fixture capture creates
+disposable containers; it does not migrate Compose volumes. Follow the
+[Compose database upgrade guidance](../docs/docker-compose.md#upgrade-an-existing-postgresql-database)
+before changing an existing database.
 
 The separate **PostgreSQL 19 qualification** pull request workflow selects
 OpenBao `2.7.3`, `postgres:19-alpine`, and Grafana `13.3.2` without changing
