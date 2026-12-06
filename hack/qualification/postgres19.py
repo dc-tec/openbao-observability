@@ -1,5 +1,6 @@
 """Hosted-only synthetic PostgreSQL qualification; never attach existing volumes."""
 
+import base64
 import hashlib
 import ipaddress
 import json
@@ -15,6 +16,7 @@ from urllib.request import Request, urlopen
 OPENBAO = "quay.io/openbao/openbao:2.7.3"
 SOURCE = "postgres:18-alpine"
 TARGET = "postgres:19-alpine"
+GRAFANA = "grafana/grafana:13.3.2"
 ADMIN = "qualification_admin"
 PASSWORD = "synthetic-qualification-only"
 TOKEN = "synthetic-openbao-root"
@@ -186,6 +188,94 @@ class Fixture:
                 time.sleep(1)
         raise RuntimeError("OpenBao did not become healthy within 60 seconds")
 
+    def grafana(self):
+        name = self.prefix + "-grafana"
+        self.containers.append(name)
+        docker(
+            "run",
+            "--detach",
+            "--name",
+            name,
+            "--network",
+            self.network,
+            "--env",
+            "GF_SECURITY_ADMIN_USER=qualification",
+            "--env",
+            "GF_SECURITY_ADMIN_PASSWORD=synthetic-grafana-only",
+            "--env",
+            "GF_ANALYTICS_REPORTING_ENABLED=false",
+            "--env",
+            "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false",
+            "--env",
+            "GF_ANALYTICS_CHECK_FOR_UPDATES=false",
+            "--env",
+            "GF_PLUGINS_PREINSTALL_DISABLED=true",
+            "--mount",
+            f"type=bind,source={Path('examples/docker-compose/grafana/provisioning').resolve()},target=/etc/grafana/provisioning,readonly",
+            "--mount",
+            f"type=bind,source={Path('generated/grafana').resolve()},target=/var/lib/grafana/dashboards,readonly",
+            GRAFANA,
+        )
+        info = json.loads(docker("inspect", name).stdout)[0]
+        require_equal(info["Image"], image_identity(GRAFANA)["Id"])
+        address = (
+            "http://"
+            + str(
+                ipaddress.IPv4Address(
+                    info["NetworkSettings"]["Networks"][self.network]["IPAddress"]
+                )
+            )
+            + ":3000"
+        )
+        authorization = (
+            "Basic "
+            + base64.b64encode(b"qualification:synthetic-grafana-only").decode()
+        )
+
+        def read(path):
+            with urlopen(
+                Request(address + path, headers={"Authorization": authorization}),
+                timeout=5,
+            ) as response:
+                return json.load(response)
+
+        expected = {}
+        for path in Path("generated/grafana").glob("*.json"):
+            dashboard = json.loads(path.read_text())
+            expected[dashboard["uid"]] = dashboard
+        if not expected:
+            raise AssertionError("no generated dashboards found")
+        for _ in range(60):
+            try:
+                health = read("/api/health")
+                require_equal(health["version"], "13.3.2")
+                require_equal(health["database"], "ok")
+                imported = {
+                    item["uid"] for item in read("/api/search?type=dash-db&limit=1000")
+                }
+                if set(expected) <= imported:
+                    break
+            except URLError:
+                pass
+            time.sleep(1)
+        else:
+            raise RuntimeError(
+                "candidate Grafana did not provision dashboards within 60 seconds"
+            )
+        for uid, source in expected.items():
+            result = read("/api/dashboards/uid/" + uid)
+            require_equal(result["meta"]["provisioned"], True)
+            require_equal(result["dashboard"]["title"], source["title"])
+            require_equal(len(result["dashboard"]["panels"]), len(source["panels"]))
+        datasources = {item["uid"]: item["type"] for item in read("/api/datasources")}
+        for uid in ("prometheus", "loki"):
+            require_equal(datasources.get(uid), uid)
+        return {
+            "version": health["version"],
+            "dashboards": len(expected),
+            "datasources": datasources,
+        }
+
     def api(self, path, payload=None):
         request = Request(
             self.address + "/v1/" + path,
@@ -296,6 +386,7 @@ def scenario(migrate):
         fixture.read_rows(source, secret)
         current = source
         hashes = {}
+        rollback = None
         if migrate:
             # Pause all OpenBao lease writes while dumping roles and database data.
             docker("pause", bao)
@@ -360,10 +451,42 @@ def scenario(migrate):
             new_secret = fixture.issue()
             fixture.read_rows(current, new_secret)
             fixture.revoke(current, new_secret)
-        fixture.revoke(current, secret)
+        grafana = fixture.grafana()
         target_version = (
             fixture.sql(current, "SHOW server_version_num").stdout.decode().strip()
         )
+        if migrate:
+            # Keep one writable database endpoint. Target writes are not copied back.
+            docker("pause", bao)
+            docker("stop", current)
+            docker("network", "disconnect", fixture.network, current)
+            docker("network", "connect", "--alias", "database", fixture.network, source)
+            docker("start", source)
+            for _ in range(60):
+                if fixture.sql(source, "SELECT 1", check=False).returncode == 0:
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError("preserved PostgreSQL 18 source did not restart")
+            require_equal(
+                fixture.sql(source, "SHOW server_version_num").stdout.decode().strip(),
+                source_version,
+            )
+            docker("unpause", bao)
+            fixture.api("database/reset/postgres", {})
+            fixture.read_rows(source, secret)
+            rollback_secret = fixture.issue()
+            fixture.read_rows(source, rollback_secret)
+            fixture.revoke(source, rollback_secret)
+            rollback = {
+                "source_restarted": True,
+                "preserved_rows": 2,
+                "original_credentials": "passed",
+                "new_credentials": "passed",
+                "target_writes_copied_back": False,
+            }
+            current = source
+        fixture.revoke(current, secret)
         return {
             "scenario": "dump-restore-18-to-19" if migrate else "fresh-19",
             "openbao_version": "2.7.3",
@@ -372,6 +495,8 @@ def scenario(migrate):
             "result": "passed",
             "rows": 2,
             "source_volume_reused": False,
+            "rollback": rollback,
+            "grafana": grafana,
             **hashes,
         }
 
@@ -383,7 +508,7 @@ def main():
     output = Path("tmp/qualification/postgres19.json")
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
-        for image in (OPENBAO, SOURCE, TARGET):
+        for image in (OPENBAO, SOURCE, TARGET, GRAFANA):
             docker("pull", image)
             evidence["images"][image] = image_identity(image)
         for migrate in (False, True):

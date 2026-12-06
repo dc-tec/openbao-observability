@@ -35,8 +35,8 @@ image. Fixture capture creates disposable containers; it does not migrate
 Compose volumes.
 
 The separate **PostgreSQL 19 qualification** pull request workflow selects
-OpenBao `2.7.3` and `postgres:19-alpine` without changing the compatibility
-matrix above. It captures fresh fixtures and runs the existing observability
+OpenBao `2.7.3`, `postgres:19-alpine`, and Grafana `13.3.2` without changing
+the compatibility matrix above. It captures fresh fixtures and runs the existing observability
 assertions. Its synthetic SQL test checks TCP authentication with credentials
 issued by OpenBao, rejects an incorrect password, renews and revokes leases,
 and checks that revoked credentials cannot authenticate.
@@ -48,7 +48,15 @@ database with `pg_dump -Fc --create`. It restores roles with
 `pg_restore --exit-on-error --create` into a separate PostgreSQL 19 volume.
 It verifies restored rows, role passwords, grants, lease operations, and new
 credential issuance. The PostgreSQL 18 volume never attaches to PostgreSQL 19.
-The harness removes only resources it creates.
+It then stops the target, restarts the preserved PostgreSQL 18 source, and
+checks the original rows, original credentials, new credential issuance, and
+lease revocation. This rollback check does not copy target writes back to the
+source. The harness removes only resources it creates.
+
+While the candidate OpenBao and PostgreSQL services run, the harness starts
+Grafana 13.3.2 on the same isolated network. It verifies the version, database
+health, generated dashboard provisioning, panel counts, and both data sources.
+This does not test dashboard queries against a running Prometheus or Loki.
 
 This is a hosted synthetic qualification, not an operator procedure for
 production databases or permission to upgrade an existing Compose volume.

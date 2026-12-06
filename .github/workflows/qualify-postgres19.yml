@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   runtime:
-    name: OpenBao 2.7.3 / PostgreSQL 19
+    name: OpenBao 2.7.3 / PostgreSQL 19 / Grafana 13.3.2
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -36,5 +36,5 @@ jobs:
         with:
           name: postgres19-qualification-${{ github.sha }}
           path: tmp/qualification/postgres19.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
