@@ -8,15 +8,18 @@ import exporter_builder as qualification
 class QualificationTests(unittest.TestCase):
     def test_candidate_recipe_preserves_every_other_instruction(self):
         source = qualification.DOCKERFILE.read_text()
-        candidate = qualification.candidate_recipe(source, "sha256:" + "a" * 64)
+        candidate = qualification.candidate_recipe(source)
         self.assertEqual(source.split("\n", 1)[1], candidate.split("\n", 1)[1])
-        self.assertTrue(candidate.startswith("FROM golang:1.27.4-alpine@sha256:"))
+        self.assertTrue(candidate.startswith("FROM golang:1.27.4-alpine AS build\n"))
 
     def test_changed_builder_requires_review(self):
         with self.assertRaises(AssertionError):
-            qualification.candidate_recipe(
-                "FROM unexpected AS build\n", "sha256:" + "a" * 64
-            )
+            qualification.candidate_recipe("FROM unexpected AS build\n")
+
+    def test_changed_candidate_instruction_requires_review(self):
+        source = qualification.DOCKERFILE.read_text() + "\nENV unexpected=1\n"
+        with self.assertRaisesRegex(AssertionError, "differs from reviewed PR #93"):
+            qualification.candidate_recipe(source)
 
     def test_missing_metric_fails(self):
         with self.assertRaises(AssertionError):

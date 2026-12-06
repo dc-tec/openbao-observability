@@ -26,5 +26,5 @@ jobs:
         with:
           name: exporter-builder-qualification-${{ github.sha }}
           path: tmp/qualification/exporter-builder.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7

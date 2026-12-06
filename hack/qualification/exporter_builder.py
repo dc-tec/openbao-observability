@@ -4,7 +4,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import subprocess
 import tarfile
 import tempfile
@@ -15,6 +14,10 @@ from urllib.error import URLError
 from urllib.request import urlopen
 
 CANDIDATE = "golang:1.27.4-alpine"
+# Exact Dockerfile bytes reviewed in Dependabot PR #93.
+CANDIDATE_RECIPE_SHA256 = (
+    "b37d5503db992cf5e545ae2401d0092c4e5b19ff380f34d714562ae95190efad"
+)
 DOCKERFILE = Path("examples/audit-archive-health/exporter/Dockerfile")
 BINARY = "audit-archive-health-exporter"
 METRIC_PREFIX = "openbao_audit_archive_"
@@ -40,7 +43,7 @@ def identity(image):
     return {key: image[key] for key in ("Id", "RepoDigests", "Os", "Architecture")}
 
 
-def candidate_recipe(source, digest):
+def candidate_recipe(source):
     first, rest = source.split("\n", 1)
     if first not in (
         "FROM golang:1.27.3-alpine AS build",
@@ -49,9 +52,10 @@ def candidate_recipe(source, digest):
         raise AssertionError(
             "Review the changed Dockerfile builder before qualifying it"
         )
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-        raise AssertionError("builder digest is not SHA-256")
-    return "FROM " + CANDIDATE + "@" + digest + " AS build\n" + rest
+    recipe = "FROM " + CANDIDATE + " AS build\n" + rest
+    if hashlib.sha256(recipe.encode()).hexdigest() != CANDIDATE_RECIPE_SHA256:
+        raise AssertionError("candidate Dockerfile differs from reviewed PR #93")
+    return recipe
 
 
 def verify_scratch(image, binary):
@@ -238,12 +242,9 @@ def qualify(directory, prefix, evidence):
     base = inspect_image(CANDIDATE)
     if (base["Os"], base["Architecture"]) != ("linux", "amd64"):
         raise AssertionError("qualification requires the Linux amd64 builder")
-    digest = next(
-        ref.split("@", 1)[1] for ref in base["RepoDigests"] if ref.startswith("golang@")
-    )
     evidence["builder_base"] = identity(base)
     source = DOCKERFILE.read_text()
-    recipe = candidate_recipe(source, digest)
+    recipe = candidate_recipe(source)
     candidate = directory / "Dockerfile"
     candidate.write_text(recipe)
     evidence["source_dockerfile_sha256"] = hashlib.sha256(source.encode()).hexdigest()

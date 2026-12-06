@@ -158,9 +158,12 @@ and exempt environments quiet.
 
 The separate **Exporter Alpine builder qualification** pull request workflow
 builds a temporary copy of the exporter Dockerfile with
-`golang:1.27.4-alpine`. It resolves the tag to a repository digest and changes
-only the builder `FROM` instruction in that temporary copy. The source
-Dockerfile and the Go 1.27.4 source toolchain remain unchanged.
+`golang:1.27.4-alpine`. The temporary file must match the SHA-256 of the
+Dockerfile reviewed in Dependabot PR #93. Only the builder `FROM` version
+differs from the source Dockerfile. The job builds those exact Dockerfile
+bytes, records the resolved repository digest, and checks that the build
+stage inherits those image layers. It does not add a digest to the recipe.
+The source Dockerfile remains unchanged.
 
 The hosted Linux amd64 job verifies the inherited builder layers, actual Go
 and Alpine versions, binary build metadata, and existing exporter unit tests.
