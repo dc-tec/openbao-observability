@@ -10,14 +10,22 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
+)
+
+const (
+	responseSplit       = "split-413"
+	responseSingle      = "single-413"
+	responseCapacity24  = "capacity-24"
+	responseCapacity25  = "capacity-25"
+	responseRetry26     = "retry-26"
+	responseRetry27     = "retry-27"
+	oversizedLogMessage = "Dropping a log record that Splunk rejected as too large"
 )
 
 type responseAttempt struct {
@@ -33,6 +41,11 @@ type responseCapture struct {
 	failure  string
 }
 
+type hecResponse struct {
+	Text string `json:"text"`
+	Code int    `json:"code"`
+}
+
 func (c *responseCapture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var events []hecEvent
 	if err := readHEC(r, func(event hecEvent) { events = append(events, event) }); err != nil {
@@ -46,21 +59,20 @@ func (c *responseCapture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer c.mu.Unlock()
 	status, code := http.StatusOK, 0
 	switch c.mode {
-	case "split-413":
+	case responseSplit:
 		if len(events) > 2 {
 			status, code = http.StatusRequestEntityTooLarge, 6
 		}
-	case "single-413":
+	case responseSingle:
 		status, code = http.StatusRequestEntityTooLarge, 6
-	case "capacity-24":
+	case responseCapacity24:
 		code = 24
-	case "capacity-25":
+	case responseCapacity25:
 		code = 25
-	case "retry-26", "retry-27":
+	case responseRetry26, responseRetry27:
 		if len(c.attempts) == 0 {
-			status = http.StatusTooManyRequests
-			code = 26
-			if c.mode == "retry-27" {
+			status, code = http.StatusTooManyRequests, 26
+			if c.mode == responseRetry27 {
 				code = 27
 			}
 			w.Header().Set("Retry-After", "1")
@@ -71,7 +83,7 @@ func (c *responseCapture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.attempts = append(c.attempts, responseAttempt{Status: status, Code: code, Events: events})
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"text": "synthetic response", "code": code})
+	_ = json.NewEncoder(w).Encode(hecResponse{Text: "synthetic response", Code: code})
 }
 
 func responseConfig(source []byte, endpoint string) ([]byte, error) {
@@ -85,10 +97,16 @@ func responseConfig(source []byte, endpoint string) ([]byte, error) {
 	}
 	put(exporter, "endpoint", scalar(endpoint))
 	put(exporter, "token", scalar(fixtureToken))
-	put(exporter, "sending_queue", mapping(scalar("enabled"), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false"}))
+	put(exporter, "sending_queue", mapping(
+		scalar("enabled"), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false"},
+	))
 	// Keep actual HEC conversion and HTTP code handling; bound retries for the fixture.
-	put(exporter, "retry_on_failure", mapping(scalar("enabled"), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"},
-		scalar("initial_interval"), scalar("100ms"), scalar("max_interval"), scalar("1s"), scalar("max_elapsed_time"), scalar("10s")))
+	put(exporter, "retry_on_failure", mapping(
+		scalar("enabled"), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"},
+		scalar("initial_interval"), scalar("100ms"),
+		scalar("max_interval"), scalar("1s"),
+		scalar("max_elapsed_time"), scalar("10s"),
+	))
 	var fixture yaml.Node
 	err = yaml.Unmarshal([]byte(`receivers:
   otlp:
@@ -116,20 +134,38 @@ service:
 	return yaml.Marshal(fixture.Content[0])
 }
 
-func otlpLogs(count int) []byte {
-	records := make([]any, count)
-	for i := range count {
-		records[i] = map[string]any{"timeUnixNano": strconv.FormatInt(time.Now().UnixNano(), 10), "body": map[string]any{"stringValue": fmt.Sprintf("synthetic-record-%d", i)}}
+type otlpRecord struct {
+	TimeUnixNano string `json:"timeUnixNano"`
+	Body         struct {
+		StringValue string `json:"stringValue"`
+	} `json:"body"`
+}
+
+type (
+	otlpScope struct {
+		LogRecords []otlpRecord `json:"logRecords"`
 	}
-	body, _ := json.Marshal(map[string]any{"resourceLogs": []any{map[string]any{"scopeLogs": []any{map[string]any{"logRecords": records}}}}})
+	otlpResource struct {
+		ScopeLogs []otlpScope `json:"scopeLogs"`
+	}
+	otlpRequest struct {
+		ResourceLogs []otlpResource `json:"resourceLogs"`
+	}
+)
+
+func otlpLogs(count int) []byte {
+	records := make([]otlpRecord, count)
+	for i := range count {
+		records[i].TimeUnixNano = strconv.FormatInt(time.Now().UnixNano(), 10)
+		records[i].Body.StringValue = fmt.Sprintf("synthetic-record-%d", i)
+	}
+	body, _ := json.Marshal(otlpRequest{ResourceLogs: []otlpResource{{
+		ScopeLogs: []otlpScope{{LogRecords: records}},
+	}}})
 	return body
 }
 
-func validateResponses(mode string, attempts []responseAttempt, telemetry, logs string) error {
-	wantRecords := 8
-	if mode == "single-413" {
-		wantRecords = 1
-	}
+func acceptedRecords(attempts []responseAttempt) map[string]int {
 	accepted := make(map[string]int)
 	for _, attempt := range attempts {
 		if attempt.Status != http.StatusOK {
@@ -139,63 +175,93 @@ func validateResponses(mode string, attempts []responseAttempt, telemetry, logs 
 			accepted[event.Event]++
 		}
 	}
-	if mode == "single-413" {
-		if len(attempts) != 1 || attempts[0].Status != 413 || len(accepted) != 0 || !strings.Contains(logs, "Dropping a log record that Splunk rejected as too large") {
-			return errors.New("single oversized log was not dropped once as permanent")
-		}
-		return nil
+	return accepted
+}
+
+func validateAccepted(accepted map[string]int) error {
+	if len(accepted) != 8 {
+		return fmt.Errorf("accepted %d distinct records, want 8", len(accepted))
 	}
-	if len(accepted) != wantRecords {
-		return fmt.Errorf("%s: accepted %d distinct records, want %d", mode, len(accepted), wantRecords)
-	}
-	for i := range wantRecords {
+	for i := range 8 {
 		if accepted[fmt.Sprintf("synthetic-record-%d", i)] != 1 {
 			return errors.New("missing or duplicated accepted synthetic log")
 		}
 	}
+	return nil
+}
+
+func validateSplit(attempts []responseAttempt) error {
+	if len(attempts) != 7 || attempts[0].Status != 413 || len(attempts[0].Events) != 8 {
+		return errors.New("oversized batch was not recursively split from eight records")
+	}
+	for _, attempt := range attempts {
+		if (len(attempt.Events) > 2) != (attempt.Status == 413) {
+			return errors.New("unexpected split acceptance")
+		}
+	}
+	return nil
+}
+
+func capacityCounter(telemetry, code string) bool {
+	for _, line := range strings.Split(telemetry, "\n") {
+		if !strings.HasPrefix(line, "otelcol_exporter_splunkhec_approaching_capacity") ||
+			!strings.Contains(line, `splunk_response_code="`+code+`"`) {
+			continue
+		}
+		fields := strings.Fields(line)
+		value, err := strconv.ParseFloat(fields[len(fields)-1], 64)
+		if err == nil && value == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func validateCapacity(mode string, attempts []responseAttempt, telemetry string) error {
+	code := strings.TrimPrefix(mode, "capacity-")
+	if len(attempts) != 1 || attempts[0].Code != mustInt(code) {
+		return errors.New("accepted capacity response was resent")
+	}
+	if !capacityCounter(telemetry, code) {
+		return errors.New("accepted capacity response counter missing or incorrect")
+	}
+	return nil
+}
+
+func validateResponses(mode string, attempts []responseAttempt, telemetry, logs string) error {
+	accepted := acceptedRecords(attempts)
+	if mode == responseSingle {
+		if len(attempts) != 1 || attempts[0].Status != 413 || len(accepted) != 0 ||
+			!strings.Contains(logs, oversizedLogMessage) {
+			return errors.New("single oversized log was not dropped once as permanent")
+		}
+		return nil
+	}
+	if err := validateAccepted(accepted); err != nil {
+		return fmt.Errorf("%s: %w", mode, err)
+	}
 	switch mode {
-	case "split-413":
-		if len(attempts) != 7 || attempts[0].Status != 413 || len(attempts[0].Events) != 8 {
-			return errors.New("oversized batch was not recursively split from eight records")
-		}
-		for _, attempt := range attempts {
-			if (len(attempt.Events) > 2) != (attempt.Status == 413) {
-				return errors.New("unexpected split acceptance")
-			}
-		}
-	case "capacity-24", "capacity-25":
-		code := strings.TrimPrefix(mode, "capacity-")
-		if len(attempts) != 1 || attempts[0].Code != mustInt(code) {
-			return errors.New("accepted capacity response was resent")
-		}
-		found := false
-		for _, line := range strings.Split(telemetry, "\n") {
-			if strings.HasPrefix(line, "otelcol_exporter_splunkhec_approaching_capacity") && strings.Contains(line, `splunk_response_code="`+code+`"`) {
-				fields := strings.Fields(line)
-				value, err := strconv.ParseFloat(fields[len(fields)-1], 64)
-				if err == nil && value == 1 {
-					found = true
-				}
-			}
-		}
-		if !found {
-			return errors.New("accepted capacity response counter missing or incorrect")
-		}
-	case "retry-26", "retry-27":
+	case responseSplit:
+		return validateSplit(attempts)
+	case responseCapacity24, responseCapacity25:
+		return validateCapacity(mode, attempts, telemetry)
+	case responseRetry26, responseRetry27:
 		if len(attempts) != 2 || attempts[0].Status != 429 || attempts[1].Status != 200 {
 			return errors.New("at-capacity request did not retry exactly once")
 		}
+		return nil
 	default:
 		return errors.New("unrecognized response scenario")
 	}
-	return nil
 }
 
 func mustInt(s string) int { n, _ := strconv.Atoi(s); return n }
 
 func (f *fixture) responseCases(ctx context.Context, image string) error {
 	// Each scenario gets a fresh collector and telemetry counters.
-	for _, mode := range []string{"split-413", "single-413", "capacity-24", "capacity-25", "retry-26", "retry-27"} {
+	for _, mode := range []string{
+		responseSplit, responseSingle, responseCapacity24, responseCapacity25, responseRetry26, responseRetry27,
+	} {
 		if err := f.responseCase(ctx, image, mode); err != nil {
 			return fmt.Errorf("%s: %w", mode, err)
 		}
@@ -203,10 +269,74 @@ func (f *fixture) responseCases(ctx context.Context, image string) error {
 	return nil
 }
 
+func (f *fixture) finishResponse(name, mode string, captured *responseCapture, telemetry []byte, validate bool) error {
+	cleanup, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, stopErr := docker(cleanup, "stop", "--time=5", name)
+	logs, logErr := docker(cleanup, "logs", name)
+	_, removeErr := docker(cleanup, "rm", "--force", name)
+	captured.mu.Lock()
+	defer captured.mu.Unlock()
+	data, encodeErr := json.MarshalIndent(captured.attempts, "", "  ")
+	var captureErr, validErr error
+	if captured.failure != "" {
+		captureErr = errors.New(captured.failure)
+	}
+	if validate && captureErr == nil {
+		validErr = validateResponses(mode, captured.attempts, string(telemetry), string(logs))
+	}
+	return errors.Join(stopErr, logErr, removeErr, encodeErr, captureErr, validErr,
+		f.write(mode+"-hec.json", data), f.write(mode+".log", logs))
+}
+
+func getTelemetry(ctx context.Context, client *http.Client, endpoint string) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("collector telemetry HTTP %d", response.StatusCode)
+	}
+	return io.ReadAll(response.Body)
+}
+
+func awaitTelemetry(ctx context.Context, client *http.Client, endpoint string) error {
+	for range 60 {
+		if _, err := getTelemetry(ctx, client, endpoint); err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return errors.New("collector telemetry did not become ready")
+}
+
+func postOTLP(ctx context.Context, client *http.Client, endpoint string, count int) (int, []byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(otlpLogs(count)))
+	if err != nil {
+		return 0, nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	return response.StatusCode, body, err
+}
+
 func (f *fixture) responseCase(ctx context.Context, image, mode string) (caseErr error) {
-	capture := &responseCapture{mode: mode}
-	// Bind the synthetic sink to the owned runner bridge address, as for metrics.
-	server, err := bridgeServer(f.gateway, capture)
+	captured := &responseCapture{mode: mode}
+	server, err := bridgeServer(f.gateway, captured)
 	if err != nil {
 		return err
 	}
@@ -220,86 +350,30 @@ func (f *fixture) responseCase(ctx context.Context, image, mode string) (caseErr
 		return err
 	}
 	name := f.name + "-" + mode
-	var responseTelemetry []byte
+	var telemetry []byte
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		_, stopErr := docker(cleanup, "stop", "--time=5", name)
-		logs, logErr := docker(cleanup, "logs", name)
-		_, removeErr := docker(cleanup, "rm", "--force", name)
-		capture.mu.Lock()
-		defer capture.mu.Unlock()
-		data, encodeErr := json.MarshalIndent(capture.attempts, "", "  ")
-		if capture.failure != "" {
-			caseErr = errors.Join(caseErr, errors.New(capture.failure))
-		}
-		var validErr error
-		if caseErr == nil {
-			validErr = validateResponses(mode, capture.attempts, string(responseTelemetry), string(logs))
-		}
-		caseErr = errors.Join(caseErr, stopErr, logErr, removeErr, encodeErr, f.write(mode+"-hec.json", data), f.write(mode+".log", logs), validErr)
+		caseErr = errors.Join(caseErr, f.finishResponse(name, mode, captured, telemetry, caseErr == nil))
 	}()
-	// The fixture uses no real credentials and publishes only random loopback ports.
-	_, err = docker(ctx, "run", "--detach", "--name", name, "--network="+f.network, "--add-host", "host.docker.internal:"+f.gateway,
-		"--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", strconv.Itoa(os.Getuid())+":"+strconv.Itoa(os.Getgid()),
-		"--volume", filepath.Join(f.directory, mode+".yaml")+":/qualification.yaml:ro", image, "--config=/qualification.yaml")
-	if err != nil {
-		return err
-	}
-	address := func(port string) (string, error) {
-		data, err := docker(ctx, "inspect", "--format", `{{(index .NetworkSettings.Networks "`+f.network+`").IPAddress}}`, name)
-		return "http://" + strings.TrimSpace(string(data)) + ":" + port, err
-	}
-	otlp, err := address("4318")
-	if err != nil {
-		return err
-	}
-	metrics, err := address("8888")
+	// The fixture uses no real credentials and binds only the owned internal bridge.
+	address, err := f.startCollector(ctx, name, image, mode+".yaml")
 	if err != nil {
 		return err
 	}
 	client := &http.Client{Timeout: 20 * time.Second}
-	ready := false
-	for range 60 {
-		request, _ := http.NewRequestWithContext(ctx, http.MethodGet, metrics+"/metrics", nil)
-		response, getErr := client.Do(request)
-		if getErr == nil {
-			_, _ = io.Copy(io.Discard, response.Body)
-			_ = response.Body.Close()
-			if response.StatusCode == 200 {
-				ready = true
-				break
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
-	if !ready {
-		return errors.New("collector telemetry did not become ready")
+	metrics := "http://" + address + ":8888/metrics"
+	if err = awaitTelemetry(ctx, client, metrics); err != nil {
+		return err
 	}
 	count := 8
-	if mode == "single-413" {
+	if mode == responseSingle {
 		count = 1
 	}
-	request, _ := http.NewRequestWithContext(ctx, http.MethodPost, otlp+"/v1/logs", bytes.NewReader(otlpLogs(count)))
-	request.Header.Set("Content-Type", "application/json")
-	response, err := client.Do(request)
-	if err != nil {
+	status, body, sendErr := postOTLP(ctx, client, "http://"+address+":4318/v1/logs", count)
+	if err = errors.Join(sendErr, f.write(mode+"-otlp.json", body)); err != nil {
 		return err
 	}
-	body, readErr := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if err = f.write(mode+"-otlp.json", body); err != nil {
-		return err
-	}
-	if readErr != nil {
-		return readErr
-	}
-	if mode != "single-413" && response.StatusCode != 200 {
-		return fmt.Errorf("OTLP response HTTP %d", response.StatusCode)
+	if mode != responseSingle && status != http.StatusOK {
+		return fmt.Errorf("OTLP response HTTP %d", status)
 	}
 	// Observe longer than the configured maximum retry interval to detect duplicates.
 	select {
@@ -307,17 +381,11 @@ func (f *fixture) responseCase(ctx context.Context, image, mode string) (caseErr
 		return ctx.Err()
 	case <-time.After(2 * time.Second):
 	}
-	request, _ = http.NewRequestWithContext(ctx, http.MethodGet, metrics+"/metrics", nil)
-	response, err = client.Do(request)
+	telemetry, err = getTelemetry(ctx, client, metrics)
 	if err != nil {
 		return err
 	}
-	responseTelemetry, err = io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if err != nil {
-		return err
-	}
-	return f.write(mode+"-telemetry.prom", responseTelemetry)
+	return f.write(mode+"-telemetry.prom", telemetry)
 }
 
 func bridgeServer(gateway string, handler http.Handler) (*httptest.Server, error) {

@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -28,16 +30,17 @@ func TestResponseSemanticsAndNegativeControls(t *testing.T) {
 		{Status: 200, Events: logEvents(4, 6)},
 		{Status: 200, Events: logEvents(6, 8)},
 	}
-	if err := validateResponses("split-413", split, "", ""); err != nil {
+	if err := validateResponses(responseSplit, split, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateResponses("split-413", split[:1], "", ""); err == nil {
+	if err := validateResponses(responseSplit, split[:1], "", ""); err == nil {
 		t.Fatal("dropped split payload passed")
 	}
 	for _, code := range []int{24, 25} {
 		mode := fmt.Sprintf("capacity-%d", code)
 		accepted := []responseAttempt{{Status: 200, Code: code, Events: logEvents(0, 8)}}
-		telemetry := fmt.Sprintf("otelcol_exporter_splunkhec_approaching_capacity_total{splunk_response_code=\"%d\"} 1\n", code)
+		telemetry := fmt.Sprintf("otelcol_exporter_splunkhec_approaching_capacity_total"+
+			"{splunk_response_code=\"%d\"} 1\n", code)
 		if err := validateResponses(mode, accepted, telemetry, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -49,16 +52,19 @@ func TestResponseSemanticsAndNegativeControls(t *testing.T) {
 		}
 	}
 	for _, code := range []int{26, 27} {
-		attempts := []responseAttempt{{Status: 429, Code: code, Events: logEvents(0, 8)}, {Status: 200, Events: logEvents(0, 8)}}
+		attempts := []responseAttempt{
+			{Status: 429, Code: code, Events: logEvents(0, 8)},
+			{Status: 200, Events: logEvents(0, 8)},
+		}
 		if err := validateResponses(fmt.Sprintf("retry-%d", code), attempts, "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
 	single := []responseAttempt{{Status: 413, Events: logEvents(0, 1)}}
-	if err := validateResponses("single-413", single, "", "Dropping a log record that Splunk rejected as too large"); err != nil {
+	if err := validateResponses(responseSingle, single, "", oversizedLogMessage); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateResponses("single-413", append(single, single...), "", "Dropping a log record that Splunk rejected as too large"); err == nil {
+	if err := validateResponses(responseSingle, append(single, single...), "", oversizedLogMessage); err == nil {
 		t.Fatal("permanent oversized event retried")
 	}
 }
@@ -80,7 +86,8 @@ func TestResponseConfigRetainsRealAuditExporter(t *testing.T) {
 	if exporter["index"] != "openbao_audit" || exporter["sourcetype"] != "openbao:audit" {
 		t.Fatal("real HEC identity changed")
 	}
-	if exporter["sending_queue"].(map[string]any)["enabled"] != false || exporter["retry_on_failure"].(map[string]any)["enabled"] != true {
+	if exporter["sending_queue"].(map[string]any)["enabled"] != false ||
+		exporter["retry_on_failure"].(map[string]any)["enabled"] != true {
 		t.Fatal("retry settings must be typed booleans")
 	}
 	if strings.Contains(string(generated), "filelog") {
@@ -90,11 +97,27 @@ func TestResponseConfigRetainsRealAuditExporter(t *testing.T) {
 	if err = json.Unmarshal(otlpLogs(8), &input); err != nil {
 		t.Fatal(err)
 	}
+	resources := input["resourceLogs"].([]any)
+	scopes := resources[0].(map[string]any)["scopeLogs"].([]any)
+	records := scopes[0].(map[string]any)["logRecords"].([]any)
+	if len(records) != 8 {
+		t.Fatal("synthetic OTLP batch has the wrong record count")
+	}
+	for i, record := range records {
+		body := record.(map[string]any)["body"].(map[string]any)
+		if body["stringValue"] != fmt.Sprintf("synthetic-record-%d", i) {
+			t.Fatal("synthetic OTLP record identity changed")
+		}
+	}
 }
 
 func TestIndexedPairAssertionsRejectDuplicatesAndDimensions(t *testing.T) {
-	metrics := []byte(`{"result":{"openbao_namespace":"team-a","value":"1","__scheme__":"http","__metrics_path__":"/v1/sys/metrics"}}
-{"result":{"openbao_namespace":"team-b","value":"0","__scheme__":"http","__metrics_path__":"/v1/sys/metrics"}}`)
+	metrics := []byte(
+		`{"result":{"openbao_namespace":"team-a","value":"1",` +
+			`"__scheme__":"http","__metrics_path__":"/v1/sys/metrics"}}` + "\n" +
+			`{"result":{"openbao_namespace":"team-b","value":"0",` +
+			`"__scheme__":"http","__metrics_path__":"/v1/sys/metrics"}}`,
+	)
 	logs := []byte(`{"result":{"count":"8","distinct":"8"}}`)
 	if err := validateIndexed(metrics, logs); err != nil {
 		t.Fatal(err)
@@ -104,5 +127,21 @@ func TestIndexedPairAssertionsRejectDuplicatesAndDimensions(t *testing.T) {
 	}
 	if err := validateIndexed([]byte(strings.ReplaceAll(string(metrics), "__scheme__", "missing")), logs); err == nil {
 		t.Fatal("missing metric dimension passed")
+	}
+}
+
+func TestTelemetryRejectsUnsuccessfulHTTPResponse(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				_, _ = fmt.Fprint(w, "otelcol_exporter_splunkhec_approaching_capacity_total 1\n")
+			}))
+			defer server.Close()
+			_, err := getTelemetry(t.Context(), server.Client(), server.URL)
+			if (err == nil) != (status == http.StatusOK) {
+				t.Fatalf("telemetry HTTP %d: unexpected result: %v", status, err)
+			}
+		})
 	}
 }

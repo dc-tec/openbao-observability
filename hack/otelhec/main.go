@@ -38,11 +38,11 @@ type comparison struct {
 }
 
 type qualification struct {
-	ProfileSHA256 string         `json:"profile_sha256"`
-	Comparisons   []comparison   `json:"comparisons"`
-	SplunkPair    map[string]any `json:"splunk_pair,omitempty"`
-	Commit        string         `json:"commit"`
-	Outcome       string         `json:"outcome"`
+	ProfileSHA256 string              `json:"profile_sha256"`
+	Comparisons   []comparison        `json:"comparisons"`
+	SplunkPair    *splunkPairEvidence `json:"splunk_pair,omitempty"`
+	Commit        string              `json:"commit"`
+	Outcome       string              `json:"outcome"`
 }
 
 type fixture struct {
@@ -72,37 +72,11 @@ func run(ctx context.Context, artifacts string) error {
 }
 
 func runQualified(ctx context.Context, artifacts string, pair, accept bool) (runErr error) {
-	if runtime.GOOS != "linux" || os.Getenv("CI") != "true" {
-		return errors.New("collector qualification runs only on a dedicated Linux CI runner")
-	}
-	directory, err := filepath.Abs(artifacts)
+	inputs, err := qualificationInputs(artifacts, pair, accept)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return err
-	}
-	// Paths are fixed repository inputs, not paths received from a scrape or HEC request.
-	source, err := os.ReadFile(profilePath)
-	if err != nil {
-		return err
-	}
-	compose, err := os.ReadFile("examples/splunk/compose.yaml")
-	if err != nil {
-		return err
-	}
-	image, err := candidateImage(compose)
-	if err != nil {
-		return err
-	}
-	if !imagePattern.MatchString(image) || (image != baselineImage && image != qualifiedImage) {
-		return fmt.Errorf("review the changed collector pin before qualification: %s", image)
-	}
-	// This separate qualification can be adopted before the dependency PR.
-	image = qualifiedImage
-	if pair && !accept {
-		return errors.New("Splunk 10.4.6 terms acceptance is required for this run")
-	}
+	directory, source, image := inputs.directory, inputs.source, inputs.image
 	state, server, err := startFixture(ctx, directory, source)
 	if err != nil {
 		return err
@@ -139,6 +113,47 @@ func runQualified(ctx context.Context, artifacts string, pair, accept bool) (run
 	report.Outcome = "passed"
 	log.Print("Qualified ordinary and explicitly labelled source samples across both collector images")
 	return nil
+}
+
+type qualificationInput struct {
+	directory string
+	source    []byte
+	image     string
+}
+
+func qualificationInputs(artifacts string, pair, accept bool) (qualificationInput, error) {
+	if runtime.GOOS != "linux" || os.Getenv("CI") != "true" {
+		return qualificationInput{}, errors.New("collector qualification runs only on a dedicated Linux CI runner")
+	}
+	directory, err := filepath.Abs(artifacts)
+	if err != nil {
+		return qualificationInput{}, err
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return qualificationInput{}, err
+	}
+	// Paths are fixed repository inputs, not paths received from a scrape or HEC request.
+	source, err := os.ReadFile(profilePath)
+	if err != nil {
+		return qualificationInput{}, err
+	}
+	compose, err := os.ReadFile("examples/splunk/compose.yaml")
+	if err != nil {
+		return qualificationInput{}, err
+	}
+	image, err := candidateImage(compose)
+	if err != nil {
+		return qualificationInput{}, err
+	}
+	if !imagePattern.MatchString(image) || (image != baselineImage && image != qualifiedImage) {
+		return qualificationInput{}, fmt.Errorf("review the changed collector pin before qualification: %s", image)
+	}
+	// This separate qualification can be adopted before the dependency PR.
+	image = qualifiedImage
+	if pair && !accept {
+		return qualificationInput{}, errors.New("acceptance of the Splunk 10.4.6 terms is required for this run")
+	}
+	return qualificationInput{directory: directory, source: source, image: image}, nil
 }
 
 func (f *fixture) compareCase(ctx context.Context, name, image string, exposed bool) (comparison, error) {

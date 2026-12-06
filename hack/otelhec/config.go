@@ -10,10 +10,11 @@ import (
 )
 
 const (
-	qualifiedImage = "otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f"
-	baselineImage  = "otel/opentelemetry-collector-contrib:0.164.0@sha256:" +
+	qualifiedImage = "otel/opentelemetry-collector-contrib:0.166.0@sha256:" +
+		"3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f"
+	baselineImage = "otel/opentelemetry-collector-contrib:0.164.0@sha256:" +
 		"340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b"
-	fixtureToken = "00000000-0000-4000-8000-000000000098" // #nosec G101 -- Public dummy token accepted only by the synthetic sink.
+	fixtureToken = "00000000-0000-4000-8000-000000000098" // #nosec G101 -- Public synthetic token.
 	profilePath  = "examples/splunk/local/otel.yaml"
 )
 
