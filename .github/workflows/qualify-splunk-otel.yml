@@ -33,7 +33,7 @@ jobs:
         run: go run ./hack/otelhec
       - name: Save qualification evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: otel-hec-qualification-${{ github.sha }}
           path: tmp/otel-hec-qualification/
@@ -62,7 +62,7 @@ jobs:
         run: go run ./hack/otelhec --splunk-10.4.6 --accept-splunk-10.4.6-terms
       - name: Save qualification evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: splunk-pair-qualification-${{ github.sha }}
           path: tmp/otel-hec-qualification/
