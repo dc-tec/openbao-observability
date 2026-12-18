@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   runtime:
-    name: OpenBao 2.7.3 / PostgreSQL 19 / Grafana 13.3.2
+    name: OpenBao 2.7.3 / PostgreSQL 19 / Grafana 13.4.0
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -32,9 +32,33 @@ jobs:
         run: python3 hack/qualification/postgres19.py
       - name: Save sanitized qualification evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: postgres19-qualification-${{ github.sha }}
           path: tmp/qualification/postgres19.json
+          if-no-files-found: error
+          retention-days: 7
+
+  compose-images:
+    name: Audit archive, log delivery and Grafana queries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test qualification assertions
+        run: python3 -m unittest discover -s hack/qualification -p 'test_compose_images.py' -v
+      - name: Qualify exact Compose images with synthetic data
+        env:
+          QUALIFICATION_RUNNER: ${{ runner.environment }}
+        run: python3 hack/qualification/compose_images.py
+      - name: Save sanitized results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compose-images-${{ github.sha }}
+          path: tmp/qualification/compose-images.json
           if-no-files-found: error
           retention-days: 7
