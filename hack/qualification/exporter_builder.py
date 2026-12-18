@@ -13,10 +13,13 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 
-CANDIDATE = "golang:1.27.4-alpine"
-# Exact Dockerfile bytes reviewed in Dependabot PR #93.
+CANDIDATE = (
+    "golang:1.27.5-alpine@sha256:"
+    "116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1"
+)
+# Review the complete Dockerfile before updating this checksum.
 CANDIDATE_RECIPE_SHA256 = (
-    "b37d5503db992cf5e545ae2401d0092c4e5b19ff380f34d714562ae95190efad"
+    "d19677b9326550d0040222bc1d3b98c9fee7dea0b48e03a9da29379abe27716f"
 )
 DOCKERFILE = Path("examples/audit-archive-health/exporter/Dockerfile")
 BINARY = "audit-archive-health-exporter"
@@ -43,19 +46,13 @@ def identity(image):
     return {key: image[key] for key in ("Id", "RepoDigests", "Os", "Architecture")}
 
 
-def candidate_recipe(source):
-    first, rest = source.split("\n", 1)
-    if first not in (
-        "FROM golang:1.27.3-alpine AS build",
-        "FROM " + CANDIDATE + " AS build",
-    ):
-        raise AssertionError(
-            "Review the changed Dockerfile builder before qualifying it"
-        )
-    recipe = "FROM " + CANDIDATE + " AS build\n" + rest
-    if hashlib.sha256(recipe.encode()).hexdigest() != CANDIDATE_RECIPE_SHA256:
-        raise AssertionError("candidate Dockerfile differs from reviewed PR #93")
-    return recipe
+def verify_recipe(source):
+    if not source.startswith(f"FROM {CANDIDATE} AS build\n".encode()):
+        raise AssertionError("unexpected exporter builder")
+    digest = hashlib.sha256(source).hexdigest()
+    if digest != CANDIDATE_RECIPE_SHA256:
+        raise AssertionError("Dockerfile differs from the reviewed recipe")
+    return digest
 
 
 def verify_scratch(image, binary):
@@ -238,26 +235,22 @@ def runtime(image, directory, name):
 
 
 def qualify(directory, prefix, evidence):
+    source = DOCKERFILE.read_bytes()
+    digest = verify_recipe(source)
+    evidence["source_dockerfile_sha256"] = digest
+    evidence["candidate_dockerfile_sha256"] = digest
     docker("pull", "--platform", "linux/amd64", CANDIDATE)
     base = inspect_image(CANDIDATE)
     if (base["Os"], base["Architecture"]) != ("linux", "amd64"):
         raise AssertionError("qualification requires the Linux amd64 builder")
     evidence["builder_base"] = identity(base)
-    source = DOCKERFILE.read_text()
-    recipe = candidate_recipe(source)
-    candidate = directory / "Dockerfile"
-    candidate.write_text(recipe)
-    evidence["source_dockerfile_sha256"] = hashlib.sha256(source.encode()).hexdigest()
-    evidence["candidate_dockerfile_sha256"] = hashlib.sha256(
-        recipe.encode()
-    ).hexdigest()
     builder, image = prefix + ":builder", prefix + ":scratch"
     docker(
         "build",
         "--pull",
         "--no-cache",
         "--file",
-        str(candidate),
+        str(DOCKERFILE),
         "--target",
         "build",
         "--tag",
@@ -266,7 +259,7 @@ def qualify(directory, prefix, evidence):
     )
     built = inspect_image(builder)
     layers = base["RootFS"]["Layers"]
-    if built["RootFS"]["Layers"][: len(layers)] != layers:
+    if not layers or built["RootFS"]["Layers"][: len(layers)] != layers:
         raise AssertionError(
             "build stage does not inherit the resolved candidate layers"
         )
@@ -285,7 +278,7 @@ def qualify(directory, prefix, evidence):
         .stdout.decode()
         .strip()
     )
-    if version != "go version go1.27.4 linux/amd64":
+    if version != "go version go1.27.5 linux/amd64":
         raise AssertionError("unexpected actual builder Go version: " + version)
     alpine = (
         docker(
@@ -294,6 +287,8 @@ def qualify(directory, prefix, evidence):
         .stdout.decode()
         .strip()
     )
+    if alpine != "3.25.0":
+        raise AssertionError("unexpected actual builder Alpine version: " + alpine)
     metadata = docker(
         "run",
         "--rm",
@@ -308,7 +303,7 @@ def qualify(directory, prefix, evidence):
         "/out/" + BINARY,
     ).stdout.decode()
     if (
-        ": go1.27.4\n" not in metadata
+        ": go1.27.5\n" not in metadata
         or "CGO_ENABLED=0" not in metadata
         or "GOOS=linux" not in metadata
         or "GOARCH=amd64" not in metadata
@@ -335,7 +330,7 @@ def qualify(directory, prefix, evidence):
         "./examples/audit-archive-health/exporter",
     )
     evidence["existing_exporter_tests"] = "passed"
-    docker("build", "--file", str(candidate), "--tag", image, ".")
+    docker("build", "--file", str(DOCKERFILE), "--tag", image, ".")
     final = inspect_image(image)
     binary = image_binary(image)
     verify_scratch(final, binary)
@@ -353,7 +348,7 @@ def qualify(directory, prefix, evidence):
         )
     evidence.update(scratch=identity(final), binary_sha256=digest)
     evidence["runtime"] = runtime(image, directory, prefix + "-runtime")
-    if DOCKERFILE.read_text() != source:
+    if DOCKERFILE.read_bytes() != source:
         raise AssertionError("qualification changed the source Dockerfile")
     evidence["result"] = "passed"
 
