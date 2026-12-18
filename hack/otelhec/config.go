@@ -10,8 +10,10 @@ import (
 )
 
 const (
-	qualifiedImage = "otel/opentelemetry-collector-contrib:0.166.0@sha256:" +
-		"3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f"
+	qualifiedImage = "otel/opentelemetry-collector-contrib:0.167.0@sha256:" +
+		"f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0"
+	blackboxImage = "prom/blackbox-exporter:v0.30.0@sha256:" +
+		"a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e"
 	baselineImage = "otel/opentelemetry-collector-contrib:0.164.0@sha256:" +
 		"340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b"
 	fixtureToken = "00000000-0000-4000-8000-000000000098" // #nosec G101 -- Public synthetic token.
@@ -29,6 +31,14 @@ func candidateImage(data []byte) (string, error) {
 	if err := yaml.Unmarshal(data, &compose); err != nil {
 		return "", err
 	}
+	for _, pin := range []struct{ service, variable, expected string }{
+		{"splunk-blackbox", "SPLUNK_BLACKBOX_IMAGE", blackboxImage},
+		{"splunk", "SPLUNK_IMAGE", splunkImage},
+	} {
+		if compose.Services[pin.service].Image != "${"+pin.variable+":-"+pin.expected+"}" {
+			return "", fmt.Errorf("review the changed %s default before qualification", pin.service)
+		}
+	}
 	value := compose.Services["splunk-otel"].Image
 	const prefix = "${SPLUNK_OTEL_IMAGE:-"
 	if !strings.HasPrefix(value, prefix) || !strings.HasSuffix(value, "}") {
@@ -37,6 +47,9 @@ func candidateImage(data []byte) (string, error) {
 	image := strings.TrimSuffix(strings.TrimPrefix(value, prefix), "}")
 	if !imagePattern.MatchString(image) {
 		return "", errors.New("collector image must have a numeric version and immutable digest")
+	}
+	if image != qualifiedImage {
+		return "", errors.New("review the changed collector pin before qualification")
 	}
 	return image, nil
 }

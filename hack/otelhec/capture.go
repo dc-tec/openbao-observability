@@ -13,6 +13,12 @@ import (
 	"sync/atomic"
 )
 
+const (
+	collisionNamespace = "team-b"
+	fixtureScheme      = "http"
+	metricPath         = "/v1/sys/metrics"
+)
+
 const samples = `# TYPE vault_core_active gauge
 vault_core_active{namespace="team-a"} 1
 vault_core_active{namespace="team-b"} 0
@@ -21,7 +27,7 @@ vault_core_unsealed{namespace="team-a",cluster="untrusted"} 1
 vault_core_unsealed{namespace="team-b",cluster="untrusted"} 1
 # TYPE vault_runtime_num_goroutines gauge
 vault_runtime_num_goroutines{namespace="team-a"} 7
-vault_runtime_num_goroutines{namespace="team-b"} 11
+vault_runtime_num_goroutines{namespace="team-b",scrape_scheme="existing",scrape_metrics_path="/existing"} 11
 # TYPE vault_raft_peers gauge
 vault_raft_peers{namespace="team-a"} 3
 vault_raft_peers{namespace="team-b"} 3
@@ -74,7 +80,10 @@ func newCapture() *capture {
 }
 
 func (c *capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet && r.URL.Path == "/v1/sys/metrics" {
+	if probeResponse(w, r) {
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Path == metricPath {
 		if r.URL.Query().Get("format") != "prometheus" {
 			http.Error(w, "expected configured Prometheus format", http.StatusBadRequest)
 			return
@@ -159,6 +168,9 @@ func parseSample(event hecEvent) (metricSample, error) {
 				return result, errors.New("profile unexpectedly uses multi-metric format")
 			}
 			result.Name = strings.TrimPrefix(key, "metric_name:")
+			if string(value) == "null" {
+				return result, errors.New("null is not a metric value")
+			}
 			if err := json.Unmarshal(value, &result.Value); err != nil {
 				return result, err
 			}
@@ -215,7 +227,7 @@ func validateSeries(series map[string]metricSample, target string, added bool) e
 				sample.Index != "openbao_metrics" || sample.SourceType != "openbao:metrics" {
 				return fmt.Errorf("metric value or HEC identity mismatch: %s", key)
 			}
-			if err := validateDimensions(sample.Dimensions, target, namespace, added); err != nil {
+			if err := validateDimensions(sample.Dimensions, target, namespace, metric, added); err != nil {
 				return fmt.Errorf("%s: %w", key, err)
 			}
 		}
@@ -223,7 +235,7 @@ func validateSeries(series map[string]metricSample, target string, added bool) e
 	return nil
 }
 
-func validateDimensions(dimensions map[string]string, target, namespace string, added bool) error {
+func validateDimensions(dimensions map[string]string, target, namespace, metric string, added bool) error {
 	want := map[string]string{
 		"cluster": "compose", "deployment_profile": "docker-compose", "environment": "local",
 		"scrape_profile": "all_nodes", "instance": target, "job": "openbao",
@@ -245,6 +257,21 @@ func validateDimensions(dimensions map[string]string, target, namespace string, 
 			return fmt.Errorf("unexpected receiver metadata %s = %q (present=%t)", key, got, present)
 		}
 	}
+	return validateAliases(dimensions, added, metric == "vault_runtime_num_goroutines" && namespace == collisionNamespace)
+}
+
+func validateAliases(dimensions map[string]string, added, existing bool) error {
+	want := map[string]string{"scrape_scheme": "http", "scrape_metrics_path": "/v1/sys/metrics"}
+	if existing {
+		want["scrape_scheme"] = "existing"
+		want["scrape_metrics_path"] = "/existing"
+	}
+	for key, value := range want {
+		got, ok := dimensions[key]
+		if ok != (added || existing) || (ok && got != value) {
+			return fmt.Errorf("unexpected searchable dimension %s = %q (present=%t)", key, got, ok)
+		}
+	}
 	return nil
 }
 
@@ -252,9 +279,15 @@ func compareSeries(baseline, candidate map[string]metricSample) error {
 	for key, actual := range candidate {
 		dimensions := make(map[string]string, len(actual.Dimensions))
 		for name, value := range actual.Dimensions {
-			if name != "__scheme__" && name != "__metrics_path__" {
-				dimensions[name] = value
+			if name == "__scheme__" || name == "__metrics_path__" {
+				continue
 			}
+			// Aliases that already exist in the baseline are part of the original series identity.
+			_, present := baseline[key].Dimensions[name]
+			if !present && (name == "scrape_scheme" || name == "scrape_metrics_path") {
+				continue
+			}
+			dimensions[name] = value
 		}
 		actual.Dimensions = dimensions
 		if !reflect.DeepEqual(baseline[key], actual) {

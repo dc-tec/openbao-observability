@@ -114,9 +114,9 @@ func TestResponseConfigRetainsRealAuditExporter(t *testing.T) {
 func TestIndexedPairAssertionsRejectDuplicatesAndDimensions(t *testing.T) {
 	metrics := []byte(
 		`{"result":{"openbao_namespace":"team-a","value":"1",` +
-			`"__scheme__":"http","__metrics_path__":"/v1/sys/metrics"}}` + "\n" +
+			`"scrape_scheme":"http","scrape_metrics_path":"/v1/sys/metrics"}}` + "\n" +
 			`{"result":{"openbao_namespace":"team-b","value":"0",` +
-			`"__scheme__":"http","__metrics_path__":"/v1/sys/metrics"}}`,
+			`"scrape_scheme":"http","scrape_metrics_path":"/v1/sys/metrics"}}`,
 	)
 	logs := []byte(`{"result":{"count":"8","distinct":"8"}}`)
 	if err := validateIndexed(metrics, logs); err != nil {
@@ -125,7 +125,7 @@ func TestIndexedPairAssertionsRejectDuplicatesAndDimensions(t *testing.T) {
 	if err := validateIndexed(metrics, []byte(`{"result":{"count":"16","distinct":"8"}}`)); err == nil {
 		t.Fatal("duplicate indexed logs passed")
 	}
-	if err := validateIndexed([]byte(strings.ReplaceAll(string(metrics), "__scheme__", "missing")), logs); err == nil {
+	if err := validateIndexed([]byte(strings.ReplaceAll(string(metrics), "scrape_scheme", "missing")), logs); err == nil {
 		t.Fatal("missing metric dimension passed")
 	}
 }

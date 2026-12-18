@@ -112,14 +112,21 @@ func baselineSeries() map[string]metricSample {
 			},
 		}
 	}
+	existing := series["vault_runtime_num_goroutines/team-b"].Dimensions
+	existing["scrape_scheme"] = "existing"
+	existing["scrape_metrics_path"] = "/existing"
 	return series
 }
 
 func candidateSeries() map[string]metricSample {
 	series := baselineSeries()
 	for _, sample := range series {
-		sample.Dimensions["__scheme__"] = "http"
-		sample.Dimensions["__metrics_path__"] = "/v1/sys/metrics"
+		sample.Dimensions["__scheme__"] = fixtureScheme
+		sample.Dimensions["__metrics_path__"] = metricPath
+		if _, ok := sample.Dimensions["scrape_scheme"]; !ok {
+			sample.Dimensions["scrape_scheme"] = fixtureScheme
+			sample.Dimensions["scrape_metrics_path"] = metricPath
+		}
 	}
 	return series
 }
@@ -153,6 +160,18 @@ func TestNamespaceIdentityAndApprovedDimensions(t *testing.T) {
 		},
 		"raw namespace retained": func(s map[string]metricSample) {
 			s["vault_core_active/team-a"].Dimensions["namespace"] = "team-a"
+		},
+		"lost source label": func(s map[string]metricSample) {
+			delete(s["vault_core_active/team-a"].Dimensions, "__scheme__")
+		},
+		"missing searchable dimension": func(s map[string]metricSample) {
+			delete(s["vault_core_active/team-a"].Dimensions, "scrape_metrics_path")
+		},
+		"overwritten destination": func(s map[string]metricSample) {
+			s["vault_runtime_num_goroutines/team-b"].Dimensions["scrape_scheme"] = fixtureScheme
+		},
+		"wrong searchable scheme": func(s map[string]metricSample) {
+			s["vault_core_active/team-a"].Dimensions["scrape_scheme"] = "https"
 		},
 		"wrong metadata value": func(s map[string]metricSample) {
 			s["vault_core_active/team-a"].Dimensions["__metrics_path__"] = "/other"
@@ -196,6 +215,9 @@ func TestExposedLabelsAreSourceSamples(t *testing.T) {
 			if got := strings.Count(body, label); got != wantLabels {
 				t.Fatalf("exposed=%t: source contains %d copies of %s, want %d", exposed, got, label, wantLabels)
 			}
+		}
+		if strings.Count(body, `scrape_scheme="existing",scrape_metrics_path="/existing"`) != 1 {
+			t.Fatal("missing or duplicate alias collision case")
 		}
 		if !strings.Contains(body, `vault_core_active{`) ||
 			!strings.Contains(body, `namespace="team-a"`) || !strings.Contains(body, `namespace="team-b"`) {
@@ -297,7 +319,7 @@ func TestHostedOnlyGuardAndPinnedImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	image, err := candidateImage(compose)
-	if err != nil || !imagePattern.MatchString(image) || (image != baselineImage && image != qualifiedImage) {
+	if err != nil || !imagePattern.MatchString(image) || image != qualifiedImage {
 		t.Fatalf("candidate image is not a new immutable pin: %s: %v", image, err)
 	}
 }

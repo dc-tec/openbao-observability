@@ -182,6 +182,12 @@ processors:
           - set(attributes["instance"], resource.attributes["service.instance.id"])
           - set(attributes["job"], resource.attributes["service.name"])
           - set(resource.attributes["host.name"], resource.attributes["service.instance.id"])
+          - >-
+            set(attributes["scrape_scheme"], attributes["__scheme__"])
+            where attributes["__scheme__"] != nil and attributes["scrape_scheme"] == nil
+          - >-
+            set(attributes["scrape_metrics_path"], attributes["__metrics_path__"])
+            where attributes["__metrics_path__"] != nil and attributes["scrape_metrics_path"] == nil
   batch:
     timeout: 1s
     send_batch_size: 512

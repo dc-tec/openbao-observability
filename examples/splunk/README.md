@@ -22,6 +22,13 @@ The files in this directory configure a disposable Compose evaluation profile.
 They use local HTTP endpoints, fixture credentials, and short retention. Adapt
 the collection model, not these security settings, for production.
 
+Splunk [omits metric dimensions that start with an underscore](https://help.splunk.com/en/splunk-enterprise/get-data-in/metrics/10.4/work-with-metrics/best-practices-for-metrics)
+when it indexes the data. The local collector preserves `__scheme__` and
+`__metrics_path__` in its output. It copies each attribute to `scrape_scheme`
+or `scrape_metrics_path` only when the source exists and the corresponding
+destination is absent. Use the aliases in indexed searches. Existing labels
+take precedence.
+
 The [development trial guide](../../hack/splunk/README.md) explains how to run
 the fixture and repeat native SPL checks. Those tools use Python's standard
 library for HTTP and JSON and Bash for SSH/container orchestration. They are

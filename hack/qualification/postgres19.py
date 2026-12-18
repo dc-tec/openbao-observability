@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 OPENBAO = "quay.io/openbao/openbao:2.7.3"
 SOURCE = "postgres:18-alpine"
 TARGET = "postgres:19-alpine"
-GRAFANA = "grafana/grafana:13.3.2"
+GRAFANA = "grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2"
 ADMIN = "qualification_admin"
 PASSWORD = "synthetic-qualification-only"
 TOKEN = "synthetic-openbao-root"
@@ -248,7 +248,7 @@ class Fixture:
         for _ in range(60):
             try:
                 health = read("/api/health")
-                require_equal(health["version"], "13.3.2")
+                require_equal(health["version"], "13.4.0")
                 require_equal(health["database"], "ok")
                 imported = {
                     item["uid"] for item in read("/api/search?type=dash-db&limit=1000")
@@ -272,6 +272,7 @@ class Fixture:
             require_equal(datasources.get(uid), uid)
         return {
             "version": health["version"],
+            "commit": health["commit"],
             "dashboards": len(expected),
             "datasources": datasources,
         }
