@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   exporter:
-    name: Go 1.27.4 Alpine / scratch exporter
+    name: Go 1.27.5 Alpine / scratch exporter
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
