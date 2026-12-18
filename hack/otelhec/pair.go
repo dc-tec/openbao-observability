@@ -82,11 +82,26 @@ func (api *splunkAPI) read(path string, values url.Values) ([]byte, error) {
 	return data, nil
 }
 
-func (api *splunkAPI) waitReady() ([]byte, error) {
+func checkSplunkRunning(ctx context.Context, name string) error {
+	state, err := docker(ctx, "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", name)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(state)) != "running 0" {
+		return fmt.Errorf("container stopped before Splunk was ready (status and exit code: %s), see splunk-startup.log",
+			strings.TrimSpace(string(state)))
+	}
+	return nil
+}
+
+func (api *splunkAPI) waitReady(name string) ([]byte, error) {
 	for range 120 {
 		info, err := api.read("/services/server/info?output_mode=json", nil)
 		if err == nil {
 			return info, nil
+		}
+		if err = checkSplunkRunning(api.ctx, name); err != nil {
+			return nil, err
 		}
 		select {
 		case <-api.ctx.Done():
@@ -171,6 +186,8 @@ func (f *fixture) startSplunk(ctx context.Context, name string) (*splunkAPI, err
 	args := []string{
 		"run", "--detach", "--platform=linux/amd64", "--name", name, "--hostname", "splunk",
 		"--network", f.network, "--network-alias", "splunk", "--user", "0", "--entrypoint", "/bin/sh",
+		// Omit the source so Docker creates an empty, anonymous volume for this run alone.
+		"--mount", "type=volume,target=/opt/splunk/var,volume-nocopy",
 		"--env", "SPLUNK_START_ARGS=--accept-license",
 		"--env", "SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com",
 		"--env", "SPLUNK_PASSWORD=" + splunkPassword, "--env", "SPLUNK_HEC_TOKEN=" + fixtureToken,
@@ -179,16 +196,18 @@ func (f *fixture) startSplunk(ctx context.Context, name string) (*splunkAPI, err
 		"/openbao/profile":      "generated/splunk/app/openbao_observability",
 		"/openbao/indexes.conf": "examples/splunk/local/indexes.conf",
 		"/openbao/start.sh":     "examples/splunk/local/start.sh",
+		"/openbao/storage.py":   "hack/splunk/qualification_storage.py",
 	} {
 		args = append(args, "--mount", "type=bind,source="+filepath.Join(root, source)+",target="+target+",readonly")
 	}
-	args = append(args, splunkImage, "/openbao/start.sh")
+	args = append(args, splunkImage, "-ec",
+		"/usr/bin/python3 -I -S /openbao/storage.py && exec /bin/sh /openbao/start.sh")
 	if _, err = docker(ctx, args...); err != nil {
 		return nil, err
 	}
 	address, err := f.containerIP(ctx, name)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, checkSplunkRunning(ctx, name))
 	}
 	return newSplunkAPI(ctx, "https://"+address+":8089"), nil
 }
@@ -367,7 +386,7 @@ func (f *fixture) splunkPair(ctx context.Context, collector string) (evidence *s
 	if err != nil {
 		return evidence, err
 	}
-	info, err := api.waitReady()
+	info, err := api.waitReady(name)
 	if err != nil {
 		return evidence, err
 	}

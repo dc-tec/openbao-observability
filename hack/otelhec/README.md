@@ -62,9 +62,18 @@ commit to qualify. Set `accept_splunk_10_4_6_terms` only after accepting the
 for that disposable run. A false input fails the licensed job. Pull request
 events do not start Splunk.
 
-The manual job runs all three pinned images. It checks the Splunk version
-and build, seeds the generated app and disposable indexes, and sends synthetic
-metrics and eight finite log records through the collector. Native searches
+The manual job runs all three pinned images. Docker creates a new anonymous
+volume for `/opt/splunk/var` without copying image contents. The storage
+check refuses symlinks, missing mounts and populated volumes. It sets
+ownership on the empty mount only, then drops privileges to the Splunk
+account to create and test the log and runtime directories. The startup
+log records numeric ownership, modes and the access result. If the container
+exits before readiness, check `splunk-startup.log` in the workflow artifact.
+The job removes its anonymous volumes during cleanup.
+
+The job checks the Splunk version and build, seeds the generated app and
+disposable indexes, and sends synthetic metrics and eight finite log records
+through the collector. Native searches
 must find both metric namespaces with their original values, both exposed
 searchable aliases, both probe results and exactly eight distinct log records.
 The test also checks the namespace values without alias grouping, the metric
