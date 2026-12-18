@@ -1,4 +1,4 @@
-// Command otelhec qualifies the example's metrics pipeline without a Splunk server.
+// Command otelhec tests the local metrics profile on CI. Splunk ingestion is opt-in.
 package main
 
 import (
@@ -91,6 +91,11 @@ func runQualified(ctx context.Context, artifacts string, pair, accept bool) (run
 	defer func() {
 		runErr = errors.Join(runErr, state.writeReport(report))
 	}()
+	probeName := state.name + "-probes"
+	defer func() { runErr = errors.Join(runErr, state.stopProbes(probeName)) }()
+	if err = state.startProbes(ctx, probeName); err != nil {
+		return err
+	}
 	for _, variant := range []struct {
 		name    string
 		exposed bool
@@ -145,11 +150,6 @@ func qualificationInputs(artifacts string, pair, accept bool) (qualificationInpu
 	if err != nil {
 		return qualificationInput{}, err
 	}
-	if !imagePattern.MatchString(image) || (image != baselineImage && image != qualifiedImage) {
-		return qualificationInput{}, fmt.Errorf("review the changed collector pin before qualification: %s", image)
-	}
-	// This separate qualification can be adopted before the dependency PR.
-	image = qualifiedImage
 	if pair && !accept {
 		return qualificationInput{}, errors.New("acceptance of the Splunk 10.4.6 terms is required for this run")
 	}
@@ -172,7 +172,7 @@ func (f *fixture) compareCase(ctx context.Context, name, image string, exposed b
 		return result, err
 	}
 	if exposed {
-		result.Added = []string{"__scheme__", "__metrics_path__"}
+		result.Added = []string{"__scheme__", "__metrics_path__", "scrape_scheme", "scrape_metrics_path"}
 	}
 	return result, nil
 }
@@ -237,11 +237,7 @@ func (f *fixture) runCase(ctx context.Context, name, image string, added bool) (
 	if _, err := docker(ctx, "pull", image); err != nil {
 		return result, err
 	}
-	inspect, err := docker(ctx, "image", "inspect", image)
-	if err != nil {
-		return result, err
-	}
-	if err := f.write(name+"-image.json", inspect); err != nil {
+	if err := f.recordImage(ctx, image, name+"-image.json"); err != nil {
 		return result, err
 	}
 	version, err := docker(ctx, "run", "--rm", "--network=none", image, "--version")
@@ -256,6 +252,12 @@ func (f *fixture) runCase(ctx context.Context, name, image string, added bool) (
 	config, err := fixtureConfig(f.source, f.target, "http://"+f.target+"/"+name+"/services/collector")
 	if err != nil {
 		return result, err
+	}
+	if name == probeCase {
+		config, err = addProbes(f.source, config, f.target)
+		if err != nil {
+			return result, err
+		}
 	}
 	result.ConfigSHA256 = digest(config)
 	if err := f.write(name+"-collector.yaml", config); err != nil {
@@ -295,6 +297,17 @@ func (f *fixture) awaitSamples(ctx context.Context, name string, added bool) (ma
 			if err != nil {
 				return nil, err
 			}
+			if name == probeCase {
+				f.capture.mu.Lock()
+				ready, probeErr := checkProbes(f.capture.events[name])
+				f.capture.mu.Unlock()
+				if probeErr != nil {
+					return nil, probeErr
+				}
+				if !ready {
+					continue
+				}
+			}
 			if len(series) == len(expectedMetrics)*2 && f.capture.scrapes.Load()-firstScrape >= 2 {
 				return series, validateSeries(series, f.target, added)
 			}
@@ -310,6 +323,12 @@ func (f *fixture) finishCase(container, name string, result *caseResult, added b
 	_, removeErr := docker(ctx, "rm", "--force", container)
 	f.capture.mu.Lock()
 	evidenceErr := f.writeEvents(name+"-hec.json", f.capture.events[name])
+	if name == probeCase {
+		ready, err := checkProbes(f.capture.events[name])
+		if !ready {
+			evidenceErr = errors.Join(evidenceErr, err, errors.New("incomplete probe measurements"))
+		}
+	}
 	f.capture.mu.Unlock()
 	var validationErr error
 	if result.Samples != nil {
@@ -325,7 +344,7 @@ func docker(ctx context.Context, args ...string) ([]byte, error) {
 	// #nosec G204 -- The executable is fixed; arguments are separate values, and collector images are digest-pinned.
 	output, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
 	if err != nil {
-		return output, fmt.Errorf("docker %s: %w: %s", strings.Join(args, " "), err, output)
+		return output, fmt.Errorf("docker %s: %w: %s", args[0], err, redactFixture(string(output)))
 	}
 	return output, nil
 }

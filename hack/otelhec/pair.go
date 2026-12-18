@@ -21,7 +21,8 @@ import (
 
 const (
 	splunkImage = "splunk/splunk:10.4@sha256:" +
-		"3d97c5bbe14248688d311dc2cef21a6a2bb859faf448421b0df2a0a214869982"
+		"7611898413f3141a1fbc0fd40f8682bf931db3ab13b700df0bbb52b9096b1282"
+	splunkBuild    = "9074c80013a8"
 	splunkPassword = "Synthetic-qualification-98-only"
 )
 
@@ -81,11 +82,26 @@ func (api *splunkAPI) read(path string, values url.Values) ([]byte, error) {
 	return data, nil
 }
 
-func (api *splunkAPI) waitReady() ([]byte, error) {
+func checkSplunkRunning(ctx context.Context, name string) error {
+	state, err := docker(ctx, "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", name)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(state)) != "running 0" {
+		return fmt.Errorf("container stopped before Splunk was ready (status and exit code: %s), see splunk-startup.log",
+			strings.TrimSpace(string(state)))
+	}
+	return nil
+}
+
+func (api *splunkAPI) waitReady(name string) ([]byte, error) {
 	for range 120 {
 		info, err := api.read("/services/server/info?output_mode=json", nil)
 		if err == nil {
 			return info, nil
+		}
+		if err = checkSplunkRunning(api.ctx, name); err != nil {
+			return nil, err
 		}
 		select {
 		case <-api.ctx.Done():
@@ -101,13 +117,15 @@ func splunkVersion(info []byte) (string, error) {
 		Entry []struct {
 			Content struct {
 				Version string `json:"version"`
+				Build   string `json:"build"`
 			}
 		}
 	}
 	if err := json.Unmarshal(info, &server); err != nil {
 		return "", err
 	}
-	if len(server.Entry) != 1 || server.Entry[0].Content.Version != "10.4.6" {
+	if len(server.Entry) != 1 || server.Entry[0].Content.Version != "10.4.6" ||
+		server.Entry[0].Content.Build != splunkBuild {
 		return "", errors.New("local Splunk binary does not match approved 10.4.6")
 	}
 	return server.Entry[0].Content.Version, nil
@@ -157,11 +175,7 @@ func (f *fixture) pullSplunk(ctx context.Context) error {
 	if _, err := docker(ctx, "pull", "--platform=linux/amd64", splunkImage); err != nil {
 		return err
 	}
-	image, err := docker(ctx, "image", "inspect", splunkImage)
-	if err != nil {
-		return err
-	}
-	return f.write("splunk-image.json", image)
+	return f.recordImage(ctx, splunkImage, "splunk-image.json")
 }
 
 func (f *fixture) startSplunk(ctx context.Context, name string) (*splunkAPI, error) {
@@ -172,6 +186,8 @@ func (f *fixture) startSplunk(ctx context.Context, name string) (*splunkAPI, err
 	args := []string{
 		"run", "--detach", "--platform=linux/amd64", "--name", name, "--hostname", "splunk",
 		"--network", f.network, "--network-alias", "splunk", "--user", "0", "--entrypoint", "/bin/sh",
+		// Omit the source so Docker creates an empty, anonymous volume for this run alone.
+		"--mount", "type=volume,target=/opt/splunk/var,volume-nocopy",
 		"--env", "SPLUNK_START_ARGS=--accept-license",
 		"--env", "SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com",
 		"--env", "SPLUNK_PASSWORD=" + splunkPassword, "--env", "SPLUNK_HEC_TOKEN=" + fixtureToken,
@@ -180,16 +196,18 @@ func (f *fixture) startSplunk(ctx context.Context, name string) (*splunkAPI, err
 		"/openbao/profile":      "generated/splunk/app/openbao_observability",
 		"/openbao/indexes.conf": "examples/splunk/local/indexes.conf",
 		"/openbao/start.sh":     "examples/splunk/local/start.sh",
+		"/openbao/storage.py":   "hack/splunk/qualification_storage.py",
 	} {
 		args = append(args, "--mount", "type=bind,source="+filepath.Join(root, source)+",target="+target+",readonly")
 	}
-	args = append(args, splunkImage, "/openbao/start.sh")
+	args = append(args, splunkImage, "-ec",
+		"/usr/bin/python3 -I -S /openbao/storage.py && exec /bin/sh /openbao/start.sh")
 	if _, err = docker(ctx, args...); err != nil {
 		return nil, err
 	}
 	address, err := f.containerIP(ctx, name)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, checkSplunkRunning(ctx, name))
 	}
 	return newSplunkAPI(ctx, "https://"+address+":8089"), nil
 }
@@ -252,7 +270,11 @@ func pairCollectorConfig(source []byte, target string) ([]byte, error) {
 		return nil, err
 	}
 	put(pipelines, "logs", logsPipeline)
-	return yaml.Marshal(rootConfig)
+	combined, err := yaml.Marshal(rootConfig)
+	if err != nil {
+		return nil, err
+	}
+	return addProbes(source, combined, target)
 }
 
 func (f *fixture) startCollector(ctx context.Context, name, image, config string) (string, error) {
@@ -293,9 +315,11 @@ func (api *splunkAPI) query(search string) ([]byte, error) {
 
 func (f *fixture) awaitIndexed(api *splunkAPI) error {
 	metricSearch := `| mstats latest(_value) AS value WHERE index=openbao_metrics metric_name=vault_core_active ` +
-		`BY openbao_namespace __scheme__ __metrics_path__ | sort openbao_namespace`
+		`BY openbao_namespace scrape_scheme scrape_metrics_path | sort openbao_namespace`
 	logSearch := `search index=openbao_audit "synthetic-record-" | stats count AS count dc(_raw) AS distinct`
-	var metrics, logs []byte
+	probeSearch := `| mstats latest(_value) AS value WHERE index=openbao_metrics metric_name=probe_success ` +
+		`cluster=compose scrape_profile=external BY job | sort job`
+	var metrics, logs, probes []byte
 	passed := false
 	for range 60 {
 		var err error
@@ -307,7 +331,11 @@ func (f *fixture) awaitIndexed(api *splunkAPI) error {
 		if err != nil {
 			return err
 		}
-		if validateIndexed(metrics, logs) == nil {
+		probes, err = api.query(probeSearch)
+		if err != nil {
+			return err
+		}
+		if validateIndexed(metrics, logs) == nil && checkIndexedProbes(probes) == nil {
 			passed = true
 			break
 		}
@@ -323,10 +351,14 @@ func (f *fixture) awaitIndexed(api *splunkAPI) error {
 	if err := f.write("splunk-logs-search.jsonl", logs); err != nil {
 		return err
 	}
-	if !passed {
-		return errors.New("indexed synthetic metrics/logs failed value/dimension/count assertions")
+	if err := f.write("splunk-probes-search.jsonl", probes); err != nil {
+		return err
 	}
-	return nil
+	err := f.indexedDiagnostics(api)
+	if !passed {
+		return errors.Join(err, errors.New("indexed metrics, probe or log assertions failed"))
+	}
+	return err
 }
 
 func (f *fixture) finishSplunk(name string, collectors []string) error {
@@ -337,7 +369,7 @@ func (f *fixture) finishSplunk(name string, collectors []string) error {
 	}
 	logs, logErr := docker(cleanup, "logs", name)
 	// Startup can include the public synthetic password; do not retain raw logs.
-	logs = []byte(strings.ReplaceAll(string(logs), splunkPassword, "[synthetic-password]"))
+	logs = []byte(redactFixture(string(logs)))
 	_, removeErr := docker(cleanup, "rm", "--force", "--volumes", name)
 	return errors.Join(logErr, removeErr, f.write("splunk-startup.log", logs))
 }
@@ -354,7 +386,7 @@ func (f *fixture) splunkPair(ctx context.Context, collector string) (evidence *s
 	if err != nil {
 		return evidence, err
 	}
-	info, err := api.waitReady()
+	info, err := api.waitReady(name)
 	if err != nil {
 		return evidence, err
 	}
@@ -362,7 +394,14 @@ func (f *fixture) splunkPair(ctx context.Context, collector string) (evidence *s
 	if err != nil {
 		return evidence, err
 	}
-	if err = f.write("splunk-server-info.json", info); err != nil {
+	// Keep only the reviewed version, build and response digest. Server metadata includes a deployment ID.
+	identity, err := json.Marshal(map[string]string{
+		"version": evidence.Version, "build": splunkBuild, "response_sha256": digest(info),
+	})
+	if err != nil {
+		return evidence, err
+	}
+	if err = f.write("splunk-server-info.json", identity); err != nil {
 		return evidence, err
 	}
 	if err = api.configureHEC(); err != nil {
@@ -388,7 +427,7 @@ func (f *fixture) splunkPair(ctx context.Context, collector string) (evidence *s
 	if err = f.awaitIndexed(api); err != nil {
 		return evidence, err
 	}
-	evidence.Metrics = "two namespaces, exact values and both receiver dimensions"
+	evidence.Metrics = "two namespaces, exact values, searchable dimensions and preserved existing labels"
 	evidence.Logs = "eight distinct synthetic records, each indexed once"
 	evidence.CollectorConfigSHA256 = digest(config)
 	evidence.Outcome = "passed"
@@ -426,7 +465,7 @@ func validateIndexedMetrics(rows []map[string]string) error {
 		}
 		row := rows[i]
 		if row["openbao_namespace"] != namespace || row["value"] != want ||
-			row["__scheme__"] != "http" || row["__metrics_path__"] != "/v1/sys/metrics" {
+			row["scrape_scheme"] != "http" || row["scrape_metrics_path"] != metricPath {
 			return errors.New("indexed metric value or dimensions changed")
 		}
 	}

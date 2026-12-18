@@ -29,7 +29,7 @@ jobs:
           go-version-file: go.mod
       - name: Test qualification assertions
         run: go test -race ./hack/otelhec
-      - name: Qualify exact collector images with synthetic inputs and HEC responses
+      - name: Qualify exact collectors, synthetic probes and HEC responses
         run: go run ./hack/otelhec
       - name: Save qualification evidence
         if: always()
@@ -41,7 +41,7 @@ jobs:
           retention-days: 7
 
   splunk-pair:
-    name: Splunk 10.4.6 / OTel 0.166 indexed data
+    name: Splunk 10.4.6 / OTel 0.167 / Blackbox 0.30 indexed data
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -58,7 +58,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Qualify exact pair on an isolated disposable network
+      - name: Qualify all three pinned images on an isolated disposable network
         run: go run ./hack/otelhec --splunk-10.4.6 --accept-splunk-10.4.6-terms
       - name: Save qualification evidence
         if: always()
