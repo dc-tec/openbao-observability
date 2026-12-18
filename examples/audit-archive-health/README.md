@@ -156,17 +156,15 @@ and exempt environments quiet.
 
 ## Container qualification
 
-The separate **Exporter Alpine builder qualification** pull request workflow
-builds a temporary copy of the exporter Dockerfile with
-`golang:1.27.4-alpine`. The temporary file must match the SHA-256 of the
-Dockerfile reviewed in Dependabot PR #93. Only the builder `FROM` version
-differs from the source Dockerfile. The job builds those exact Dockerfile
-bytes, records the resolved repository digest, and checks that the build
-stage inherits those image layers. It does not add a digest to the recipe.
-The source Dockerfile remains unchanged.
+The **Exporter Alpine builder qualification** workflow builds the
+[exporter Dockerfile](exporter/Dockerfile) directly. It verifies the pinned
+`golang:1.27.5-alpine` image digest and the SHA-256 checksum of the entire
+Dockerfile before building. When you change the Dockerfile, review the new
+image and instructions before updating the checksum in
+[`exporter_builder.py`](../../hack/qualification/exporter_builder.py).
 
-The hosted Linux amd64 job verifies the inherited builder layers, actual Go
-and Alpine versions, binary build metadata, and existing exporter unit tests.
+The hosted Linux amd64 job verifies the inherited builder layers, Go 1.27.5,
+Alpine 3.25.0, and binary build metadata. It runs the exporter unit tests.
 It checks that the scratch image has one layer containing only the exporter,
 uses UID 65532, and contains the same binary as the inspected build stage.
 
