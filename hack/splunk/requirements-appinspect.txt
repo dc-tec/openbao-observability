@@ -2,4 +2,4 @@
 splunk-appinspect==4.4.1
 
 # Keep the offline text detector on the LGPL line for Python 3.12 and 3.13.
-chardet==5.2.0
+chardet==7.7.0
