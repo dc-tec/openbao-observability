@@ -62,7 +62,7 @@ class QualificationTests(unittest.TestCase):
             patch.object(
                 qualification, "image_identity", return_value={"Id": info["Image"]}
             ),
-            patch.object(fixture, "api", return_value={"version": "2.7.3"}),
+            patch.object(fixture, "api", return_value={"version": "2.7.4"}),
         ):
             fixture.openbao()
             args = command.call_args_list[0].args
