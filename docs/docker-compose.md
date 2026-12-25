@@ -244,7 +244,7 @@ every 30 seconds. The exporter exposes the reference
    {
      "initialized": true,
      "sealed": false,
-     "version": "2.7.3"
+     "version": "2.7.4"
    }
    ```
 

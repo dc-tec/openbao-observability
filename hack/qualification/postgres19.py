@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
-OPENBAO = "quay.io/openbao/openbao:2.7.3"
+OPENBAO = "quay.io/openbao/openbao:2.7.4"
 SOURCE = "postgres:18-alpine"
 TARGET = "postgres:19-alpine"
 GRAFANA = "grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2"
@@ -182,7 +182,7 @@ class Fixture:
             info = json.loads(docker("inspect", name).stdout)[0]
             self.address = openbao_address(info, self.network)
             try:
-                require_equal(self.api("sys/health")["version"], "2.7.3")
+                require_equal(self.api("sys/health")["version"], "2.7.4")
                 return name
             except URLError:
                 time.sleep(1)
@@ -490,7 +490,7 @@ def scenario(migrate):
         fixture.revoke(current, secret)
         return {
             "scenario": "dump-restore-18-to-19" if migrate else "fresh-19",
-            "openbao_version": "2.7.3",
+            "openbao_version": "2.7.4",
             "source_server_version_num": source_version,
             "target_server_version_num": target_version,
             "result": "passed",

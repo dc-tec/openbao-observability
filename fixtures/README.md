@@ -37,7 +37,7 @@ disposable containers; it does not migrate Compose volumes. Follow the
 before changing an existing database.
 
 The separate **PostgreSQL 19 qualification** pull request workflow selects
-OpenBao `2.7.3`, `postgres:19-alpine`, and Grafana `13.3.2` without changing
+OpenBao `2.7.4`, `postgres:19-alpine`, and Grafana `13.4.0` without changing
 the compatibility matrix above. It captures fresh fixtures and runs the existing observability
 assertions. Its synthetic SQL test checks TCP authentication with credentials
 issued by OpenBao, rejects an incorrect password, renews and revokes leases,
@@ -56,7 +56,7 @@ lease revocation. This rollback check does not copy target writes back to the
 source. The harness removes only resources it creates.
 
 While the candidate OpenBao and PostgreSQL services run, the harness starts
-Grafana 13.3.2 on the same isolated network. It verifies the version, database
+Grafana 13.4.0 on the same isolated network. It verifies the version, database
 health, generated dashboard provisioning, panel counts, and both data sources.
 This does not test dashboard queries against a running Prometheus or Loki.
 
